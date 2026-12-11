@@ -14,6 +14,7 @@ Files
   abstract.txt              Plain-text abstract, also input directly by LaTeX
   Makefile                  Rebuild and check commands
   check_outputs.py          PDF, LaTeX, and abstract checks
+  LICENSE                   MIT License
 
 Build
   make
