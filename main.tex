@@ -1,0 +1,344 @@
+\RequirePackage{fix-cm}
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{fontspec}
+\setmainfont{texgyrepagella}[Extension=.otf,UprightFont=*-regular,BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\usepackage{amsmath,amssymb,microtype,titlesec}
+\usepackage{algorithm,algorithmic,flafter,cite}
+\usepackage[section]{placeins}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={A Face-Image Starter Project for Constrained Stochastic Attention},pdfauthor={Jeffrey D. Varner}}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{12pt}{4pt}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{9pt}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\pagestyle{plain}
+\raggedbottom
+\newcommand{\R}{\mathbb R}
+\newcommand{\N}{\mathcal N}
+\newcommand{\E}{\mathbb E}
+\begin{document}
+\clubpenalty=10000
+\widowpenalty=10000
+
+\begin{center}
+{\LARGE\bfseries A Face-Image Starter Project\\for Constrained Stochastic Attention\par}
+\vspace{10pt}
+Jeffrey D. Varner\\
+R.F. Smith School of Chemical and Biomolecular Engineering, Cornell University\\
+Student project proposal, December 2026
+\end{center}
+
+\section*{Abstract}
+\input{abstract.txt}
+
+\section{Introduction}\label{sec:intro}
+Deep generative models such as variational autoencoders~\cite{kingma2014} and diffusion models~\cite{ho2020,song2021} generate new examples after training a neural network on a large data set. Stochastic attention (SA) instead generates new samples from a small library of stored patterns, called memories, without training a neural network score function~\cite{sa}, and SA has already generated protein sequences from small protein families~\cite{varnerprotein,varnermultiplicity}. Stochastic attention runs Langevin dynamics on the modern Hopfield energy~\cite{ramsauer2021}, which extends the energy of the classical Hopfield network~\cite{hopfield1982} and of dense associative memories~\cite{krotov2016}. The retrieval step of the modern Hopfield network is the attention operation of transformers~\cite{vaswani2017,ramsauer2021}, which is why the method is called stochastic attention. Each update of SA pulls the current state toward an attention-weighted average of the memories and adds Gaussian noise, so a long run of updates produces samples from the Boltzmann distribution of the energy rather than a single retrieved memory. Without added terms, that Boltzmann distribution is a Gaussian mixture model (GMM), a mixture with one Gaussian centered on each memory and a common spherical covariance set by the temperature~\cite{varnermultiplicity}; when every memory has the same weight, this GMM is a Gaussian kernel density estimate built on the memories~\cite{parzen1962}. A GMM is easy to sample exactly: you choose a memory at random according to its weight and add Gaussian noise to the memory. For the unconstrained distribution, exact GMM sampling is therefore an alternative to SA: the two methods sample the same distribution, and exact GMM sampling produces independent samples without running a chain.
+
+The comparison changes when the samples must also satisfy a constraint, for example when a generated image needs a chosen property or a generated design needs a predicted measurement within a chosen range. One way to express a constraint is to add a penalty $\lambda C(x)$ to the energy, where $C(x)$ is small for states that satisfy the constraint and $\lambda\geq0$ sets the strength of the constraint. Adding the penalty to the energy multiplies the Boltzmann distribution by a factor that is largest where $C(x)$ is small, as in a product of experts~\cite{hinton2002}. The penalty generally removes the exact GMM sampler, because the penalized distribution is no longer a mixture of Gaussians, but the SA update needs only the gradient of the energy, so the gradient of the penalty can be added to the SA update with no other change. Trained diffusion models can be steered in the same way: to generate examples of a chosen class, the sampler adds the gradient of a classifier's log probability to the learned gradient of the log density~\cite{song2021}. Constrained SA can therefore sample distributions that exact GMM sampling cannot. Losing the exact GMM sampler does not by itself make constrained SA useful, however, because simple GMM methods can still handle a constraint. You can draw samples from the unconstrained GMM and keep only the samples that satisfy the constraint~\cite{devroye1986}, change the GMM weights to account for the constraint~\cite{varnermultiplicity}, or fit a new GMM that approximates the constrained distribution~\cite{dempster1977}, and for a given constraint any of these GMM methods could be accurate and cheap. This project asks when constrained SA produces valid, diverse samples of a constrained distribution more accurately, or at lower cost, than these GMM methods.
+
+We will explore this question in a setting where the exact answer is known. The memories are face images, and the constraint asks for glasses. A logistic regression classifier, fitted to hand labels, gives each image a glasses score, and the penalty favors chosen values of that score. Glasses are easy to see, so you can check every sample by eye. The glasses score is a weighted sum of the pixels plus a constant, so the exact distribution of the score under each constraint can be computed by one-dimensional numerical integration, and that exact distribution is the reference against which you will measure every method. The project is small by design: the only model you fit is the logistic regression classifier, and the project needs neither neural-network training nor a graphics processing unit (GPU). Section~\ref{sec:theory} develops the theory and the algorithms for both kinds of sampler, and Section~\ref{sec:studies} describes the proposed studies.
+
+\section{Theory}\label{sec:theory}
+Stochastic attention defines a probability distribution over images through an energy built from a library of $K$ stored images, the memories $m_1,\ldots,m_K\in\R^D$, with weights $w_k$ that sum to one. In this project, each image has $D=1024$ pixels and every memory has the weight $w_k=1/K$ (Section~\ref{sec:data}). Place a Gaussian with pixel standard deviation $\sigma$ around each memory, and set the inverse temperature to $\beta=1/\sigma^2$. The norm-corrected SA energy $E_{\rm SA}(x)$ and the normalized distribution $p_0(x)$ that the energy defines at temperature $1/\beta$ are:
+\begin{equation}
+ E_{\rm SA}(x)=-\beta^{-1}\log\sum_{k=1}^K w_k e^{-\beta\|x-m_k\|^2/2},
+ \qquad p_0(x)=\sum_{k=1}^K w_k\N(x;m_k,\sigma^2I).
+\end{equation}
+We call $p_0$ the prior, because each penalty modifies $p_0$. The prior $p_0(x)$ is proportional to $e^{-\beta E_{\rm SA}(x)}$, which is why unconstrained SA samples a GMM. We call $E_{\rm SA}$ norm-corrected because $E_{\rm SA}$ uses the squared distances $\|x-m_k\|^2$ rather than the dot products $x^\top m_k$ of standard attention. The two forms differ by a factor $e^{-\beta\|m_k\|^2/2}$ in each term of the sum, and raw face images have unequal norms, so the dot-product energy would give memories with larger norms more weight than the intended weights $w_k$. The pixel standard deviation $\sigma$ sets how far samples spread around the memories, and because $\beta=1/\sigma^2$, the pixel standard deviation $\sigma$ also sets the temperature. Earlier work located the critical inverse temperature $\beta^*$, at which SA changes from retrieving memories to generating new samples, from an inflection in the entropy of the attention weights~\cite{sa}, and on protein families $\beta^*$ grew with the number of principal components of the data~\cite{varnerprotein}. Both studies then chose the inverse temperature for each task relative to $\beta^*$, so a pilot run chooses $\sigma$ in this project. Start with $\sigma=0.10$, draw a few hundred exact samples from the prior in a short pilot run, and inspect the samples. If the prior samples are too noisy to recognize as faces, or too close to copies of the memories, compare $\sigma=0.05$ and $\sigma=0.15$ before you fix one value for the rest of the project. Keep the noise temperature tied to $\beta=1/\sigma^2$ throughout this project, rather than changing the temperature independently of $\sigma$.
+
+The constraint acts through the glasses score $s(x)$, the log-odds output of a logistic regression classifier~\cite{hastie2009} with weight vector $a\in\R^D$ and intercept $a_0$:
+\begin{equation}\label{eq:score}
+ s(x)=a^\top x+a_0,\qquad b_k=s(m_k),\qquad r=a^\top a.
+\end{equation}
+Here $b_k$ is the glasses score of memory $m_k$, and $r$ is the squared length of the classifier weights $a$. The glasses score is a weighted sum of the pixels of image $x$ plus a constant, and a positive score means that the classifier judges glasses more likely than not. Let $\delta>0$ be a target score chosen from the memories (Section~\ref{sec:data}). A constraint adds a penalty $\lambda C(x)$ to the SA energy, which gives the constrained energy $E_\lambda(x)=E_{\rm SA}(x)+\lambda C(x)$. In this project, the penalty depends on the image only through its glasses score, $C(x)=c(s(x))$, with $c$ one of
+\begin{equation}\label{eq:penalties}
+ c_0(s)=0,\qquad c_2(s)=(s/\delta-1)^2,\qquad c_4(s)=\bigl[(s/\delta)^2-1\bigr]^2.
+\end{equation}
+The penalty $c_0$ leaves the SA energy unchanged. The quadratic penalty $c_2$ favors scores near $+\delta$ and so asks for faces with glasses. The quartic penalty $c_4$ favors scores near $+\delta$ and near $-\delta$ and penalizes scores near zero, so the quartic penalty asks for faces that clearly wear glasses or clearly do not, and pushes samples away from ambiguous faces. Once $\sigma$ is fixed, check that $\sigma\|a\|$, the standard deviation of the glasses score of a sample around the score of its memory, is well below $\delta$, so that the glasses score of a sample reflects the face rather than the pixel noise.
+
+Sampling uses the dimensionless potential $U(x)$, which combines the SA energy with the penalty. With $\gamma=\beta\lambda$, the potential $U(x)$, the constrained target $p_\lambda(x)$, and the responsibilities $\pi_k(x)$ are:
+\begin{equation}
+ U(x)=\beta E_{\rm SA}(x)+\gamma c(s(x)),\quad
+ p_\lambda(x)\propto e^{-U(x)},\quad
+ \pi_k(x)=\frac{w_ke^{-\|x-m_k\|^2/(2\sigma^2)}}{\sum_jw_je^{-\|x-m_j\|^2/(2\sigma^2)}}.
+\end{equation}
+The potential $U$ omits the normalizing constant of the Gaussians, because that constant is the same for every image and cancels in the Metropolis acceptance ratios of Section~\ref{sec:csa}. The responsibility $\pi_k(x)$ is the posterior probability that image $x$ came from the Gaussian component centered on memory $m_k$; in SA, the responsibilities are the attention weights. The project compares two ways of sampling the target $p_\lambda$: Section~\ref{sec:gmm} uses the Gaussian mixture structure of the prior $p_0$, and Section~\ref{sec:csa} uses the gradient of the potential $U$.
+
+\subsection{Gaussian mixture models}\label{sec:gmm}
+An exact GMM describes the target in the unconstrained and quadratic cases. In the unconstrained case, exact GMM sampling takes three steps: draw a memory index $k$ with probabilities $w$, draw $z\sim\N(0,I)$, and return $x=m_k+\sigma z$. Each draw is an independent, exact sample of the prior $p_0$. With the mean memory $\bar m=\sum_kw_km_k$, the mean and covariance of the prior are:
+\begin{equation}
+ \E_0[x]=\bar m,\qquad
+ \operatorname{Cov}_0(x)=\sigma^2I+\sum_kw_k(m_k-\bar m)(m_k-\bar m)^\top.
+\end{equation}
+A short run cannot estimate all $1024^2$ covariance entries, so check selected pixel variances and the moments of scalar projections of the image instead. The most useful projection is the glasses score itself. The glasses score $s=a^\top x+a_0$ is a weighted sum of the pixels plus a constant, so the prior density $g_0(s)$ of the score is a one-dimensional mixture in which every component has the same variance $v=\sigma^2r$:
+\begin{equation}
+ g_0(s)=\sum_kw_k\N(s;b_k,v),\quad
+ \E_0[s]=\sum_kw_kb_k,\quad
+ \operatorname{Var}_0(s)=v+\sum_kw_k(b_k-\E_0[s])^2.
+\end{equation}
+
+In the quadratic case, the penalty multiplies each Gaussian component of the prior by the factor $\exp[-\gamma(s-\delta)^2/\delta^2]$, which is also Gaussian in $s$. A product of two Gaussians is Gaussian, so each constrained component is Gaussian, and the quadratic target is an exact GMM. With $d=\delta^2+2\gamma v$, the integrated penalty factor $A_k$ of component $k$, the updated weight $\widetilde w_k$, the updated mean $\mu_k$, and the common covariance $\Sigma$ are:
+\begin{align}
+ A_k&=\sqrt{\delta^2/d}\exp[-\gamma(b_k-\delta)^2/d],
+ &\widetilde w_k&=\frac{w_kA_k}{\sum_jw_jA_j},\\
+ \mu_k&=m_k+\frac{2\gamma\sigma^2}{d}\,a(\delta-b_k),
+ &\Sigma&=\sigma^2I-\frac{2\gamma\sigma^4}{d}\,aa^\top.
+\end{align}
+At $\gamma=0$, the quadratic formulas return the prior without any division by zero; check that limit. Compute the weights $\widetilde w_k$ in log space, so that the weights do not underflow at large $\gamma$. The glasses score of component $k$ has mean $s(\mu_k)$ and variance $a^\top\Sigma a$, and combining the component moments with the weights $\widetilde w_k$ gives the exact moments of the glasses score under the quadratic target. To draw images from the quadratic GMM without forming the dense $1024\times1024$ covariance $\Sigma$, draw the glasses score first and then the rest of the image given the glasses score, as Algorithm~\ref{alg:reference} does.
+
+The quartic penalty $c_4$ has minima at $s=\pm\delta$ and a local maximum at $s=0$, where $c''_4(0)=-4/\delta^2<0$. The quartic penalty is therefore nonconvex along the direction $a$, and the penalty pushes the glasses score away from zero, the classifier's decision boundary, and toward either favored value. The modes of the quartic target need not sit exactly at $\pm\delta$, because the prior also shapes the target. For either penalty, the constrained density of the glasses score is the prior density $g_0$ multiplied by the penalty factor and normalized:
+\begin{equation}\label{eq:scalar}
+ g_\gamma(s)=Z_\gamma^{-1}g_0(s)e^{-\gamma c(s)},\qquad
+ Z_\gamma=\int_{-\infty}^{\infty}g_0(t)e^{-\gamma c(t)}\,dt.
+\end{equation}
+For the quartic penalty $c_4$ with $\gamma>0$, the logarithm of the density $g_\gamma$ falls off as the fourth power of $s$:
+\begin{equation}
+ \log g_\gamma(s)=-\gamma s^4/\delta^4+O(s^2)\quad (|s|\longrightarrow\infty).
+\end{equation}
+The quartic tail shows that the quartic target is not a finite GMM. Every finite mixture of nondegenerate Gaussians has a log density whose leading tail term is quadratic, and a weighted sum of the coordinates of a GMM-distributed vector, plus a constant, again has a finite GMM distribution. If the quartic target on $\R^D$ were a finite GMM, the distribution of the glasses score would therefore have quadratic log tails, which contradicts the quartic tail. The argument applies to this quartic penalty, not to every nonquadratic penalty. The argument also says nothing about how well a fitted GMM can approximate the quartic target, so later in this section we compare three GMM methods on the quartic target and measure the accuracy and cost of each method.
+
+Without an exact GMM, the quartic case needs another exact answer against which to measure every method: the reference distribution of the glasses score, Eq.~\eqref{eq:scalar}, computed numerically. Although each image has 1024 pixels, the penalty acts only through the glasses score $s$, so the reference calculation is one-dimensional. Evaluate $\log g_0(s)$ with normalized scalar Gaussian densities and log-sum-exp, and integrate Eq.~\eqref{eq:scalar} on a symmetric grid of 4097 points on $[-B,B]$, where $B=\max_k|b_k|+2\delta+10\sqrt v$. Subtract the largest log integrand before exponentiating, and normalize with the trapezoidal rule. To check that the grid is fine enough and wide enough, double the number of grid intervals, and separately widen the interval to $[-1.5B,1.5B]$ at the same spacing. Each change must alter $P(s>0)$, $\E[s]/\delta$, $\E[s^2]/\delta^2$, and $\log Z_\gamma$ by less than $10^{-5}$, and must alter the cumulative distribution function (CDF) by less than $10^{-4}$ at every point of a common grid. Repeat the refinement if needed, and report a failed check if 65,537 points are not enough. The refinement tolerances check the reference calculation; the tolerances do not show that a finite sampling chain has converged.
+
+Algorithm~\ref{alg:reference} turns the checked scalar density into reference images in three steps: inverting the CDF on the grid to draw a glasses score~\cite{devroye1986}, drawing a memory given that glasses score, and drawing the rest of the image from the Gaussian conditional distribution. The reference images are independent draws of the target, up to the accuracy of the integration and the inversion. Let $s_j$ be the grid nodes, $\rho_j$ the unnormalized density values at the nodes, and $\Delta_j=s_{j+1}-s_j$. Within interval $j$, the integral of the linear interpolant from $s_j$ to $s_j+t$ is $F_j(t)=\rho_jt+(\rho_{j+1}-\rho_j)t^2/(2\Delta_j)$ for $0\leq t\leq\Delta_j$. Bisection finds $t$ without the rounding error of the closed-form quadratic root; skip intervals with zero numerical mass, and flag lost mass if refinement changes the result. The image step of Algorithm~\ref{alg:reference} follows from Gaussian conditioning: given component $k$ and glasses score $s$, the image has the conditional mean and covariance
+\begin{equation}
+ \E[x\mid k,s]=m_k+\frac{a}{r}(s-b_k),\qquad
+ \operatorname{Cov}(x\mid k,s)=\sigma^2\left(I-\frac{aa^\top}{r}\right).
+\end{equation}
+The conditional covariance is singular because the score $a^\top x+a_0=s$ is fixed, and the projected noise $\sigma(z-a\,a^\top z/r)$ in Algorithm~\ref{alg:reference} samples the conditional covariance without factoring a matrix. Given $s$, the component probabilities are proportional to $w_k\N(s;b_k,v)$; the penalty factor $e^{-\gamma c(s)}$ is the same for every component and cancels. Check that $|a^\top x+a_0-s|<10^{-10}$ in double precision for every image. Algorithm~\ref{alg:reference} depends on the penalty acting through the single scalar $s$, so reference sampling serves as a reference for this problem, not as a general sampling method. If reference sampling also turns out to be the most efficient sampler for the glasses problem, report that result.
+
+\begin{algorithm}[htbp]
+\caption{Independent reference images from the scalar density}
+\label{alg:reference}
+\small
+\begin{algorithmic}[1]
+\REQUIRE Converged grid $(s_j,\rho_j)$; $N\geq1$; memories $m_k$ and weights $w_k$; $\sigma,a,b_k,r,v$ from the prior.
+\ENSURE Images $x^{(1)},\ldots,x^{(N)}$, glasses scores, component labels, and diagnostics.
+\STATE $A_j\leftarrow\Delta_j(\rho_j+\rho_{j+1})/2$; \quad $p_j\leftarrow A_j/\sum_i A_i$.
+\FOR{$n=1,\ldots,N$}
+    \STATE Draw interval $J\sim\operatorname{Categorical}(p)$ and $u\sim\operatorname{Uniform}(0,1)$.
+    \STATE Find $t\in[0,\Delta_J]$ by bisection such that $F_J(t)=uA_J$; set $s^{(n)}\leftarrow s_J+t$.
+    \STATE $\ell_k\leftarrow\log w_k-(s^{(n)}-b_k)^2/(2v)$ for $k=1,\ldots,K$.
+    \STATE Draw $k^{(n)}\sim\operatorname{Categorical}(\operatorname{softmax}(\ell))$ and $z\sim\N(0,I_D)$.
+    \STATE $x^{(n)}\leftarrow m_{k^{(n)}}+\dfrac{a}{r}(s^{(n)}-b_{k^{(n)}})+\sigma\left(z-\dfrac{a}{r}a^\top z\right)$.
+    \STATE Evaluate and save diagnostics using Algorithm~\ref{alg:potential} at $x^{(n)}$.
+\ENDFOR
+\RETURN $\{x^{(n)},s^{(n)},k^{(n)}\}_{n=1}^N$, diagnostics, and grid metadata.
+\end{algorithmic}
+\end{algorithm}
+
+The GMM methods approximate the constrained target, and the reference distribution measures how well each GMM method does so. A fair comparison gives every method the same prior $p_0$, the same penalty $c$, the same strength $\gamma$, and the same definition of a valid sample (Section~\ref{sec:checks}). Drawing unconstrained images that ignore the constraint is only a control, and the main comparison is between constrained SA and GMM methods that also use the penalty. One construction does not count as a GMM method: adding the same penalty to the GMM prior and sampling with the same gradient sampler produces the same target and the same dynamics as constrained SA, so that construction is only an equivalence check. The question is whether a finite GMM, sampled directly or screened, remains adequate once a constraint is part of the task. Keep the reference distribution separate from the methods being compared.
+
+The first GMM method is screening, a form of rejection sampling~\cite{devroye1986}: draw from the exact prior and keep each draw with probability $e^{-\gamma c(s)}$. Both penalties are nonnegative, so the probability of keeping a draw never exceeds one, and no envelope constant is needed. The kept draws follow the constrained target exactly, so screening also gives an independent second check of the reference distribution at moderate penalty strengths, and the only way screening can fail as a sampling method is cost. The expected fraction of draws kept is $Z_\gamma$, so obtaining $N$ kept draws takes $N/Z_\gamma$ proposals on average. Use a fixed number of proposals, record the number of proposals and the number kept, and report when too few draws are kept to measure accuracy. In the quadratic case, the exact value $Z_\gamma=\sum_kw_kA_k$ checks both the integration and the screening acceptance rate. In the quartic case, compare the screening acceptance rate with the value of $Z_\gamma$ from the converged grid. Compare the screening yield with the number of valid effective SA samples (Section~\ref{sec:checks}), and count the warmup iterations and rejected proposals of the constrained SA sampler (Section~\ref{sec:csa}) in the SA cost. A low screening acceptance rate is not an advantage for SA if SA also fails to explore the target.
+
+The second GMM method, component reweighting, avoids rejection altogether by giving each Gaussian component its exact constrained probability and keeping the original means and covariance of each component. For component $k$, the penalty normalization $Z_k$ and the constrained mean $\bar b_k$ and variance $\bar v_k$ of the glasses score are:
+\begin{equation}\label{eq:component-tilt}
+ \begin{gathered}
+ Z_k=\int\N(s;b_k,v)e^{-\gamma c(s)}\,ds,\\
+ \bar b_k=\frac{\int s\N(s;b_k,v)e^{-\gamma c(s)}\,ds}{Z_k},\qquad
+ \bar v_k=\frac{\int(s-\bar b_k)^2\N(s;b_k,v)e^{-\gamma c(s)}\,ds}{Z_k}.
+ \end{gathered}
+\end{equation}
+The reweighted probabilities $\widetilde w_k=w_kZ_k/\sum_jw_jZ_j$ integrate the penalty over each whole component, and component reweighting samples the GMM $\sum_k\widetilde w_k\N(x;m_k,\sigma^2I)$, which has the original means and covariance. Earlier work used component reweighting to condition SA on a subset of memories, by raising the multiplicity of each memory in the subset, the number of times that memory counts in the energy~\cite{varnermultiplicity}. Earlier work on SA used the limiting case on Olivetti faces, setting the weight of every memory outside one person to zero so that SA generated faces of that person only~\cite{sa}. Component reweighting changes which memories are chosen but leaves the distribution of the glasses score within each component unchanged. Measure the resulting error rather than assuming that component reweighting fails.
+
+\begin{algorithm}[htbp]
+\caption{Moment-matched GMM approximations of the constrained target}
+\label{alg:gmm}
+\small
+\begin{algorithmic}[1]
+\REQUIRE Prior $M,w,\sigma,a,b_k,r,v$; constraint $c,\gamma$; converged integration grid; $N$; branch partition $\mathcal B=\{\R\}$ or $\{(-\infty,0),(0,\infty)\}$.
+\ENSURE At most $K|\mathcal B|$ Gaussian components and $N$ independent approximate image samples.
+\FOR{$k=1,\ldots,K$ and $B\in\mathcal B$}
+    \STATE Integrate $Z_{kB}$, $\bar b_{kB}$, and $\bar v_{kB}$ using Eq.~\eqref{eq:component-tilt} restricted to $s\in B$.
+    \STATE Check normalization and moment refinement; stop if a nonzero branch is lost numerically.
+    \STATE Set component mass $\omega_{kB}\leftarrow w_kZ_{kB}$; compute $\bar\mu_{kB},\bar\Sigma_{kB}$ by Eq.~\eqref{eq:matched-gmm}.
+\ENDFOR
+\STATE Normalize $\omega$ over all component--branch pairs.
+\FOR{$n=1,\ldots,N$}
+    \STATE Draw $(k,B)\sim\operatorname{Categorical}(\omega)$, $u\sim\N(0,1)$, and $z\sim\N(0,I_D)$.
+    \STATE $x^{(n)}\leftarrow\bar\mu_{kB}+\sigma(z-aa^\top z/r)+(a/r)\sqrt{\bar v_{kB}}\,u$.
+\ENDFOR
+\RETURN Component parameters, images, and setup and sampling costs.
+\end{algorithmic}
+\end{algorithm}
+
+The third GMM method, moment matching, is stronger than component reweighting, because moment matching also matches the mean and variance of the glasses score in each constrained component. The moment-matched approximation $q_K$, which has $K$ components, is:
+\begin{equation}\label{eq:matched-gmm}
+ q_K(x)=\sum_k\widetilde w_k\N(x;\bar\mu_k,\bar\Sigma_k),\quad
+ \bar\mu_k=m_k+\frac{a}{r}(\bar b_k-b_k),\quad
+ \bar\Sigma_k=\sigma^2\left(I-\frac{aa^\top}{r}\right)+\frac{\bar v_k}{r^2}aa^\top.
+\end{equation}
+The approximation $q_K$ is exact in the unconstrained and quadratic cases, because the constrained components are Gaussian in both cases. In the quartic case, a single component can place mass at both signs of $s$, and replacing that component by one Gaussian puts probability between the two favored scores, where the target has little mass. You will therefore also build a second approximation, $q_{2K}$, that splits each component at the decision boundary $s=0$ and matches each half separately, using the integrals of Eq.~\eqref{eq:component-tilt} restricted to $s<0$ or $s>0$. Report whether the split approximation $q_{2K}$ removes the probability that $q_K$ places between the two favored scores. Algorithm~\ref{alg:gmm} builds both approximations and draws images from each approximation. The branch partition $\mathcal B$ has one branch, the whole real line, for $q_K$, and two branches, $s<0$ and $s>0$, for $q_{2K}$. Each component of $q_K$ gives the glasses score mean $\bar b_k$ and variance $\bar v_k$, so the CDF of the glasses score under $q_K$ is available analytically. Compare that CDF with the reference CDF, and also compare the probability of a valid sample, the probability of each sign, the diversity of valid samples, and raw image samples. Report the approximation error against the number of components separately from the sampling yield against computation. The integrals needed to build the approximations count as their setup cost, while calculations shared by all methods and used only to assess accuracy count as validation cost for every method.
+
+\FloatBarrier
+\subsection{Constrained stochastic attention}\label{sec:csa}
+Constrained SA samples the target $p_\lambda$ by following the gradient of the potential $U$ with added noise. For the three penalties of Eq.~\eqref{eq:penalties}, the derivatives and the gradient of the potential are:
+\begin{equation}
+ \begin{gathered}
+ c'_0=0,\quad c'_2(s)=2(s-\delta)/\delta^2,\quad
+ c'_4(s)=4s(s^2-\delta^2)/\delta^4,\\
+ \nabla U(x)=\sigma^{-2}\Bigl(x-\sum_k\pi_km_k\Bigr)+\gamma c'(s)a.
+ \end{gathered}
+\end{equation}
+A step along $-\nabla U$ pulls the image toward the responsibility-weighted average of the memories and moves the glasses score toward the values that the penalty favors, along the direction of the classifier weights $a$. Algorithm~\ref{alg:potential} evaluates the potential and its gradient. To keep the exponentials within floating-point range even when every memory is far from $x$, Algorithm~\ref{alg:potential} computes the logarithm of the mixture sum with a shifted log-sum-exp, which subtracts the largest exponent before exponentiating.
+
+\begin{algorithm}[htbp]
+\caption{Stable evaluation of the potential and its gradient}
+\label{alg:potential}
+\small
+\begin{algorithmic}[1]
+\REQUIRE Candidate $x$; memories $M=[m_1,\ldots,m_K]$; weights $w$; $\sigma>0$; classifier weights $a$ and intercept $a_0$; $\delta>0$; penalty $c\in\{c_0,c_2,c_4\}$; strength $\gamma\geq0$.
+\ENSURE Potential $U$, gradient $g$, responsibilities $\pi$, glasses score $s$, and penalty value $c(s)$.
+\STATE $q_k\leftarrow\log w_k-\|x-m_k\|^2/(2\sigma^2)$ for $k=1,\ldots,K$.
+\STATE $q_{\max}\leftarrow\max_k q_k$; \quad $\ell\leftarrow q_{\max}+\log\sum_k\exp(q_k-q_{\max})$.
+\STATE $\pi_k\leftarrow\exp(q_k-\ell)$ for $k=1,\ldots,K$; \quad $s\leftarrow a^\top x+a_0$.
+\STATE Evaluate $c(s)$ and $c'(s)$ for the selected penalty.
+\STATE $U\leftarrow-\ell+\gamma c(s)$; \quad $g\leftarrow\sigma^{-2}(x-M\pi)+\gamma c'(s)a$.
+\RETURN $U,g,\pi,s,c(s)$.
+\end{algorithmic}
+\end{algorithm}
+
+Constrained SA draws samples with the Metropolis-adjusted Langevin algorithm (MALA)~\cite{mala}. Each iteration of MALA proposes a move with one step of Langevin dynamics, which follows the negative gradient of the potential and adds Gaussian noise, and then accepts or rejects the move with a Metropolis--Hastings test~\cite{metropolis1953,hastings1970}. Let $h>0$ be the step size in dimensionless sampling time, $g_x=\nabla U(x)$, and $\xi\sim\N(0,I)$. The proposal $y$ and its log density, up to a constant shared by all moves, are:
+\begin{equation}
+ y=x-hg_x+\sqrt{2h}\,\xi,\qquad
+ \log q(y\mid x)=-\|y-x+hg_x\|^2/(4h).
+\end{equation}
+The proposal is one Euler step of the diffusion $dX=-\nabla U(X)dt+\sqrt2\,dW$, whose stationary distribution is $e^{-U}$. After a rescaling of time, the diffusion has the same stationary distribution as SA with drift $-\nabla(E_{\rm SA}+\lambda C)$ at temperature $1/\beta$. Because the potential $U$ already contains the factor $\beta$, do not multiply the gradient from Algorithm~\ref{alg:potential} by $\beta$ again.
+
+Algorithm~\ref{alg:mala} runs one MALA chain, works with log probabilities throughout, and saves every iteration after warmup, including the iterations in which the proposal is rejected and the chain repeats its state. The indicator $I_t$ records whether the proposal at iteration $t$ is accepted, and the counter $f$ counts nonfinite proposals or evaluations. The accept/reject test is what makes MALA exact. In exact arithmetic, the test makes the target the stationary distribution of the chain, although a finite chain can still miss modes. Unadjusted Langevin dynamics, which accepts every proposal, has no such correction, and its samples carry a bias that depends on the step size~\cite{durmus2017}. Omitting the reverse proposal term $\ell_{\rm r}$, or saving only accepted states, also changes the distribution that the chain samples. Running the dynamics without noise is optimization, not sampling.
+
+\begin{algorithm}[htbp]
+\caption{One Metropolis-adjusted Langevin chain}
+\label{alg:mala}
+\small
+\begin{algorithmic}[1]
+\REQUIRE Finite initial state $x_0$; fixed step $h>0$; warmup $B_w\geq1$; retained length $N\geq1$; target parameters for Algorithm~\ref{alg:potential}.
+\ENSURE Retained states $x_{B_w+1:B_w+N}$, acceptance rates for warmup and retained iterations, and failure count $f$.
+\STATE Evaluate $(U_0,g_0)$ at $x_0$ using Algorithm~\ref{alg:potential}; stop if either is nonfinite. Set $f\leftarrow0$.
+\FOR{$t=1,\ldots,B_w+N$}
+    \STATE $(x_t,U_t,g_t)\leftarrow(x_{t-1},U_{t-1},g_{t-1})$; \quad $I_t\leftarrow0$.
+    \STATE Draw $\xi_t\sim\N(0,I_D)$; set $y\leftarrow x_{t-1}-hg_{t-1}+\sqrt{2h}\,\xi_t$.
+    \STATE Evaluate $(U_y,g_y)$ using Algorithm~\ref{alg:potential}; flag nonfinite input or output.
+    \IF{the proposal and evaluation are finite}
+        \STATE $\ell_{\rm f}\leftarrow-\|y-x_{t-1}+hg_{t-1}\|^2/(4h)$.
+        \STATE $\ell_{\rm r}\leftarrow-\|x_{t-1}-y+hg_y\|^2/(4h)$.
+        \STATE $\log\alpha\leftarrow\min\{0,-U_y+U_{t-1}+\ell_{\rm r}-\ell_{\rm f}\}$; draw $u\sim\operatorname{Uniform}(0,1)$.
+        \IF{$\log u<\log\alpha$}
+            \STATE $(x_t,U_t,g_t)\leftarrow(y,U_y,g_y)$; \quad $I_t\leftarrow1$.
+        \ENDIF
+    \ELSE
+        \STATE $f\leftarrow f+1$. \COMMENT{Retain the previous state.}
+    \ENDIF
+    \STATE Save $x_t$ and its diagnostics if $t>B_w$, including repeated states.
+\ENDFOR
+\STATE $\widehat\alpha_w\leftarrow B_w^{-1}\sum_{t=1}^{B_w}I_t$; \quad $\widehat\alpha_r\leftarrow N^{-1}\sum_{t=B_w+1}^{B_w+N}I_t$.
+\RETURN $x_{B_w+1:B_w+N}$, $\widehat\alpha_w$, $\widehat\alpha_r$, and $f$.
+\end{algorithmic}
+\end{algorithm}
+
+\section{Proposed studies}\label{sec:studies}
+You will use the Olivetti faces dataset~\cite{samaria1994,olivetti}, which contains 400 grayscale images of 40 people, ten images of each person. Some people wear glasses in every image, some never do, and some wear glasses in only part of their images. You will label every image for glasses, downsample each image to $32\times32$ pixels, fit the logistic regression classifier that defines the glasses score $s(x)$ of Eq.~\eqref{eq:score}, and build one library of 100 memories from ten people: five who wear glasses in every image and five who never do (Section~\ref{sec:data}). Three cases share the memory library and differ only in the penalty $c$ of Eq.~\eqref{eq:penalties}. The first case has no constraint, so its target distribution is the unconstrained GMM itself, and SA and exact GMM sampling must agree. The second case uses the quadratic penalty $c_2$, which asks for faces with glasses, and Section~\ref{sec:gmm} shows that the quadratic target is again an exact GMM, with updated weights, means, and covariance. The third case uses the quartic penalty $c_4$, which asks for faces that clearly wear glasses or clearly do not, and Section~\ref{sec:gmm} shows that the quartic target is not a finite GMM. The unconstrained and quadratic cases are therefore controls, in which an exact GMM describes the target. The quartic case is the test case, because the quartic target is the first target in the project that no exact GMM sampler can reach. Even in the quartic case, a GMM can still approximate the target, so the project measures how good that approximation is rather than assuming that the approximation fails.
+
+\subsection{Aims}\label{sec:aims}
+The project has three aims. The first aim is to establish where an exact GMM is sufficient. You will sample the unconstrained and quadratic cases with constrained SA and with exact GMM sampling, and show that the two methods produce the same distribution. The exact GMM parameters are known in both control cases, so agreement validates the SA implementation, and the controls show that a GMM already solves the sampling problem when the penalty is quadratic in a weighted sum of the pixels.
+
+The second aim is to compare constrained SA with GMM methods in the quartic case. You will sample the quartic target with constrained SA and with three GMM methods that use the same prior and the same penalty. Screening draws from the unconstrained GMM and keeps each draw with a probability set by the penalty. Component reweighting changes how often each memory is chosen. Moment matching also shifts and reshapes each Gaussian component. A sample is valid if its glasses score lies within 20 percent of $+\delta$ or $-\delta$. For each method, you will measure the number of valid samples, their diversity, how accurately the samples reproduce the target distribution, and the computational cost. The exact reference distribution of the glasses score $s(x)$ checks every method.
+
+The third aim is to find a regime in which constrained SA is more useful than the GMM methods. If the GMM methods match constrained SA in the quartic case, you will increase the strength of the constraint and then add a second constraint, on smiling. You will test whether the GMM methods then need more computation or more components to stay accurate while constrained SA remains accurate. If a GMM method matches constrained SA, that finding is still useful, because the finding shows where a GMM method is sufficient.
+
+\subsection{Work plan and software}\label{sec:plan}
+You will work through six stages in order and bring the results of each stage to a meeting. Start each stage with a few hundred samples, and increase the run length when a check needs more precision. Section~\ref{sec:theory} gives the mathematics and pseudocode for every stage, Section~\ref{sec:data} describes the data, and Sections~\ref{sec:checks} to~\ref{sec:decision} describe the checks, the runs, and the decision. In the first stage, you will load and downsample the images, label every image for glasses, fit the glasses score, and select the memories (Section~\ref{sec:data}). Bring a gallery of the memory library, the classifier weights displayed as an image, the cross-validated accuracy of the glasses score, and a histogram of the glasses scores of the memories. In the second stage, you will implement the SA energy, the responsibilities, and the analytical gradient (Section~\ref{sec:theory}), together with exact sampling from the unconstrained GMM (Section~\ref{sec:gmm}). Bring a check of the gradient against finite differences, and a comparison of the sampled and exact moments of the unconstrained distribution. In the third stage, you will compute the exact updated GMM for the quadratic penalty and draw samples from that GMM (Section~\ref{sec:gmm}). Bring the analytical and sampled moments of the glasses score, the updated component weights, and a gallery of samples.
+
+With the controls in place, you will turn to the quartic case in the fourth stage and implement the quartic penalty, the numerical reference distribution, and the three GMM methods (Section~\ref{sec:gmm}). Bring plots of the reference density of the glasses score next to the density from each GMM method, and the acceptance rate and cost of screening. In the fifth stage, you will sample every case with constrained SA using MALA, the gradient-based sampler of Section~\ref{sec:csa}, which accepts or rejects each proposed move so that the finite step size does not bias the samples. You will then compare constrained SA with the GMM methods at matched computational budgets (Sections~\ref{sec:checks} and~\ref{sec:run}). Bring the number of valid samples, their diversity, the accuracy, and the cost of every method. In the sixth stage, you will use those results to decide whether constrained SA has an advantage in the quartic case, or design the joint-constraint test of Section~\ref{sec:decision}. Bring a notebook, a script that reproduces the notebook's calculations, the figures, and a written decision supported by the results.
+
+You will work in Julia with the shared \texttt{CompositionalSA} package, which provides the memory energy of Section~\ref{sec:theory} and its analytical gradient. The first study in the \texttt{CompositionalSA} package completes handwritten digit images from the Modified National Institute of Standards and Technology (MNIST) database by deterministic optimization. An optimizer converges to a single image rather than producing samples, so you will reuse the package's energy routines and add the samplers of Section~\ref{sec:theory} and the checks of Sections~\ref{sec:checks} and~\ref{sec:run}. Fit the logistic regression classifier with any standard Julia package for regularized logistic regression. Submit the notebook together with a script that reproduces every calculation from a fresh Julia session, so that no result depends on hidden notebook state.
+
+\subsection{Data, labels, and the glasses score}\label{sec:data}
+The Olivetti images are $64\times64$ pixels with intensities between $0$ and $1$. Downsample each image to $32\times32$ by averaging each nonoverlapping $2\times2$ block of pixels, and flatten each image into a vector $x\in\R^D$, with $D=1024$, using the same pixel order for every image. Keep the supplied intensity scale rather than normalizing each image separately, so that a pixel value, and the glasses score $s(x)$, mean the same thing in every image. Next, label each of the 400 images by hand with a $1$ if the person wears glasses and a $0$ otherwise. Fifteen of the 40 people wear glasses in at least some of their images, and several of these people appear both with and without glasses. Images of the same person with and without glasses are the most informative images for the classifier, because those images differ in glasses but not in identity. The labels also determine the memory library. Using the random seed 20261113, choose five people who wear glasses in all ten of their images and five people who never wear glasses, and use all ten images of each chosen person as memories. The library then holds $K=100$ memories $m_1,\ldots,m_K$, 50 with glasses and 50 without, each with weight $w_k=1/K$. Record the image indices of the memories. The sampling experiment holds out no faces, because the experiment measures how each method samples the constrained distribution, not how well each method reconstructs unseen faces.
+
+Fit the logistic regression classifier that defines the glasses score $s(x)$ of Eq.~\eqref{eq:score} to all 400 labeled images together with their horizontal reflections, because a reflected face shows the same glasses and the reflections double the training data. Weight the two classes equally, because fewer than a third of the images show glasses, and add an L2 penalty on $a$. Choose the strength of the L2 penalty by cross-validation in which each fold holds out all images of a group of people, so that the cross-validated accuracy measures how well the score detects glasses on people the classifier has not seen. The score is fitted on every person, including the ten library people, because the score only has to define the constraint. Report the cross-validated accuracy, and display the classifier weights $a$ as a $32\times32$ image. Weights that look like a pair of glasses show that the score responds to glasses; weights that look like a particular face show that the score has learned identity instead. With the classifier fixed, set the target score $\delta$ to the median of the magnitudes $|b_k|$, so that $\delta$ is the size of the score of a typical memory, with or without glasses, and report the classifier probability $1/(1+e^{-\delta})$ that corresponds to $\delta$. All intensities, scores, and energies in this project are dimensionless.
+
+\subsection{Step size, chains, and checks}\label{sec:checks}
+Before you run any chain, check the gradient. At memories, at random states, and at states with $s$ near $0$ and $\pm\delta$, compare a directional finite difference of $U$ with $d^\top\nabla U$ for a unit vector $d$. Try increments $10^{-4}$, $10^{-5}$, and $10^{-6}$, and require a discrepancy below $10^{-5}$, relative to the largest of $1$, $|d^\top\nabla U|$, and the magnitude of the finite difference, at a stable increment. Also check the quadratic formulas at $\gamma=0$, test the grid normalization and moments against the exact quadratic GMM, and compare the moment errors of independent samples with their Monte Carlo standard errors. Once these checks pass, choose the step size $h$ in a separate pilot run by trying $h\beta\in\{0.005,0.02,0.08\}$, and smaller values if needed. A good step size produces no numerical failures, moves the chain at a reasonable rate, and gives an acceptance rate between about 0.4 and 0.8, a range that contains the acceptance rate of about 0.57 that is optimal for MALA in high dimensions~\cite{roberts1998}. The acceptance range is a starting rule, not a guarantee of convergence. Fix $h$ before you collect the samples you will analyze, choose $h$ separately for each target if needed, and report every choice. Do not cap gradients or clip states, because both change the distribution being sampled.
+
+For the unconstrained and quartic cases, start four chains from different prior draws, two with $s>0$, which the classifier labels as wearing glasses, and two with $s<0$, and analyze the four chains separately. A chain that switches the sign of $s$ has not necessarily explored the whole library, so also compare each chain's average responsibilities, $N^{-1}\sum_t\pi_k(x_t)$, with the component weights estimated from independent reference images. For the quadratic case, start the chains from prior draws spread across the library, without requiring equal numbers of each sign. The expected time for Langevin dynamics to cross an energy barrier grows exponentially with the height of the barrier~\cite{bovier2004}, so if MALA cannot move between the two modes of the quartic target, report that failure. As a separate, labeled extension, you can then replace every tenth MALA proposal with an independent draw $y\sim p_0$ from the prior, whose Metropolis log acceptance ratio is $-\gamma[c(s(y))-c(s(x))]$. Both kinds of move leave the target unchanged, so the combined chain still samples the target~\cite{tierney1994}. Compare the combined chain with pure MALA, and count the two kinds of proposal separately.
+
+The accuracy of a method is how closely its samples reproduce the reference distribution of the glasses score. Measure accuracy by the largest difference between the sample CDF and the reference CDF, the mean and second moment of $s$, the probability $P(s>0)$, and the mean penalty $\E[c(s)]$. A sample is valid if its glasses score lies within 20 percent of a favored value: $|s/\delta-1|\leq0.2$ in the quadratic case, and $\bigl||s|/\delta-1\bigr|\leq0.2$ in the quartic case, which accepts either sign. The two definitions differ because the two penalties favor different values. Estimates from a chain need one more correction, because successive MALA states are correlated and a chain of $N$ states carries less information than $N$ independent samples. The effective sample size (ESS) of a quantity is the number of independent samples that would estimate the quantity's mean with the same precision~\cite{geyer1992,vehtari2021}. Estimate the ESS of $s$, $s^2$, the sign of $s$, and selected responsibilities, and inspect the trace plots and the agreement among the four chains. Report accuracy against cost at CDF tolerances of 0.02 and 0.05, with Monte Carlo uncertainty, and collect enough samples to resolve the chosen tolerance.
+
+The useful output of a method is measured by the number of valid distinct states per second, the ESS per second, and the diversity of the valid states. States repeated after rejected MALA proposals stay in the accuracy checks, because the repeats are part of the chain's distribution, but repeated states do not count as new valid samples. More valid samples are useful only if the method also keeps its accuracy and diversity. For the images themselves, report the root-mean-square distance from each sample to its nearest memory, the pairwise distances between 200 seeded pairs of distinct retained states as the measure of diversity, the smallest and largest raw pixel values, and the fraction of pixels outside $[0,1]$. Display the first eight samples of each case on a fixed $[0,1]$ intensity scale. Score the raw states, without per-image contrast stretching, clipping, or denoising. These image diagnostics do not test whether a sample preserves the identity of a person.
+
+Each run record saves the random seeds, the image indices and data hashes, the glasses labels, the classifier weights and intercept, every parameter, the grid bounds and refinement errors, the chain lengths, the acceptance rates, the numerical failures, the runtime, the number of potential and gradient evaluations, and the raw samples. Julia compiles each function the first time the function runs, so exclude compilation from the timed sampling. Report the cost per effective sample and per retained state, and flag every failed numerical or mixing check.
+
+\subsection{Running the experiment}\label{sec:run}
+Start with a short test run, which uses 200 reference images and four chains of 500 warmup and 500 retained steps, to find errors before the full comparison. The full comparison starts with 2,000 reference images and four chains of 2,000 warmup and 5,000 retained steps. Neither budget guarantees convergence, so the checks of Section~\ref{sec:checks} decide whether a run is long enough. With $\beta$ fixed, use $\gamma=0$ for the prior and $\gamma\in\{1,4,8\}$ for each penalty, so that $\lambda=\gamma/\beta$. Algorithm~\ref{alg:experiment} runs the comparison over the seven targets in the set $\mathcal S=\{(c_0,0)\}\cup(\{c_2,c_4\}\times\{1,4,8\})$. Use and record separate random-number streams for the data, the reference sampling, screening, and each chain, and start each chain from its own prior draw rather than from one shared pool of reference images.
+
+\begin{algorithm}[htbp]
+\caption{Three-case image experiment}
+\label{alg:experiment}
+\small
+\begin{algorithmic}[1]
+\REQUIRE Images and recorded seeds; set of targets $\mathcal S$; reference and chain budgets; fixed screening proposal budget.
+\ENSURE Raw samples, diagnostics, figures, and a reproducible run record for each target.
+\STATE Prepare $M,w,a,b_k,r,\delta$; choose $\sigma$ in the prior pilot and set $\beta\leftarrow\sigma^{-2}$.
+\STATE Run gradient and unconstrained-moment checks; stop if a check fails.
+\FOR{each $(c,\gamma)\in\mathcal S$}
+    \STATE Set $\lambda\leftarrow\gamma/\beta$; compute the scalar reference and check its refinement errors.
+    \IF{$c=c_2$}
+        \STATE Check the scalar reference against the exact updated Gaussian mixture.
+    \ENDIF
+    \STATE Generate independent reference images for accuracy assessment.
+    \STATE Run screening and component reweighting; build Gaussian approximations with Algorithm~\ref{alg:gmm}.
+    \STATE Choose $h$ in a separate pilot and fix it for the retained comparison.
+    \FOR{$j=1,\ldots,4$}
+        \STATE Initialize a distinct prior draw and run Algorithm~\ref{alg:mala} with the recorded chain seed.
+    \ENDFOR
+    \STATE Compare SA and GMM outputs at matched cost and matched accuracy; save all diagnostics.
+\ENDFOR
+\RETURN Galleries, target-versus-GMM densities, valid-yield and cost curves, and run records.
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Deciding whether constrained SA helps}\label{sec:decision}
+A claim that constrained SA has an advantage must meet two conditions, and the report must show both. First, constrained SA must match the reference distribution, including every mode with appreciable mass, at the reported numerical precision. Second, at that accuracy, constrained SA must produce more valid, diverse effective samples than a named GMM method for a stated computational budget, or reach an error that the GMM method cannot reach within a stated number of components. The proof in Section~\ref{sec:gmm} that the quartic target is not a finite GMM shows that constrained SA reaches a broader class of targets; the proof does not measure a speedup. A claim of superiority strong enough for a paper needs one more test. Wherever the moment-matched approximations $q_K$ or $q_{2K}$ miss the reference, you will use the expectation--maximization algorithm~\cite{dempster1977} to fit flexible GMMs to reference draws, with the same and larger numbers of components. Each fit uses separate reference draws for training and for assessment, and five random initializations. The report includes the fitting cost, the sampling cost, and the cost of generating the training draws.
+
+If the glasses case is too easy, for example if the split approximation $q_{2K}$ matches the reference at low cost, keep that result in the report as evidence of where a GMM is still sufficient, and move to joint constraints. The joint test adds constraints of the same quartic form on further scores $s_j(x)=a_j^\top x+a_{j0}$, each fitted the same way as the glasses score, with scales $\delta_j$ chosen from the memories in the same way as $\delta$:
+\begin{equation}
+ C_q(x)=\sum_{j=1}^q\left[(s_j(x)/\delta_j)^2-1\right]^2,\qquad
+ \nabla C_q(x)=\sum_{j=1}^q\frac{4s_j(s_j^2-\delta_j^2)}{\delta_j^4}\,a_j.
+\end{equation}
+For $q=2$, keep the glasses score and add a smile score, fitted in the same way to hand labels of smiling faces, after checking that the library contains both smiling and non-smiling faces. The joint prior of the two scores is $\sum_kw_k\N(\mathbf s;\mathbf b_k,\sigma^2AA^\top)$, where $\mathbf b_k$ holds the two scores of memory $m_k$ and the rows of the matrix $A$ are $a_j^\top$, and the reference requires two-dimensional integration. Increase $q$ only after the two-constraint case passes its checks. The quartic penalties create up to $2^q$ sign combinations, which for $q=2$ are the four combinations of glasses and smiling. Determine which sign combinations carry appreciable target mass, and test whether the number of GMM components or the screening cost grows while constrained SA stays accurate. If the SA chains are trapped in a subset of the sign combinations, the comparison does not support an advantage for constrained SA.
+
+{\small\raggedright
+\begin{thebibliography}{99}
+\setlength{\itemsep}{1pt}
+\bibitem{kingma2014} Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. \emph{International Conference on Learning Representations}. \url{https://arxiv.org/abs/1312.6114}.
+\bibitem{ho2020} Ho, J., Jain, A., and Abbeel, P. (2020). Denoising diffusion probabilistic models. \emph{Advances in Neural Information Processing Systems}, 33, 6840--6851.
+\bibitem{song2021} Song, Y., Sohl-Dickstein, J., Kingma, D. P., Kumar, A., Ermon, S., and Poole, B. (2021). Score-based generative modeling through stochastic differential equations. \emph{International Conference on Learning Representations}. \url{https://arxiv.org/abs/2011.13456}.
+\bibitem{sa} Alswaidan, A., and Varner, J. D. (2026). \emph{Stochastic Attention via Langevin Dynamics on the Modern Hopfield Energy}. \url{https://arxiv.org/abs/2603.06875}.
+\bibitem{varnerprotein} Varner, J. D. (2026). \emph{Training-Free Generation of Protein Sequences from Small Family Alignments via Stochastic Attention}. \url{https://arxiv.org/abs/2603.14717}.
+\bibitem{varnermultiplicity} Varner, J. D. (2026). \emph{Conditioning Protein Generation via Hopfield Pattern Multiplicity}. \url{https://arxiv.org/abs/2603.20115}.
+\bibitem{ramsauer2021} Ramsauer, H., Sch\"afl, B., Lehner, J., Seidl, P., Widrich, M., Adler, T., et al. (2021). Hopfield networks is all you need. \emph{International Conference on Learning Representations}. \url{https://arxiv.org/abs/2008.02217}.
+\bibitem{hopfield1982} Hopfield, J. J. (1982). Neural networks and physical systems with emergent collective computational abilities. \emph{Proceedings of the National Academy of Sciences}, 79(8), 2554--2558. \url{https://doi.org/10.1073/pnas.79.8.2554}.
+\bibitem{krotov2016} Krotov, D., and Hopfield, J. J. (2016). Dense associative memory for pattern recognition. \emph{Advances in Neural Information Processing Systems}, 29.
+\bibitem{vaswani2017} Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, {\L}., and Polosukhin, I. (2017). Attention is all you need. \emph{Advances in Neural Information Processing Systems}, 30, 5998--6008.
+\bibitem{parzen1962} Parzen, E. (1962). On estimation of a probability density function and mode. \emph{The Annals of Mathematical Statistics}, 33(3), 1065--1076. \url{https://doi.org/10.1214/aoms/1177704472}.
+\bibitem{hinton2002} Hinton, G. E. (2002). Training products of experts by minimizing contrastive divergence. \emph{Neural Computation}, 14(8), 1771--1800. \url{https://doi.org/10.1162/089976602760128018}.
+\bibitem{devroye1986} Devroye, L. (1986). \emph{Non-Uniform Random Variate Generation}. Springer, New York. \url{https://doi.org/10.1007/978-1-4613-8643-8}.
+\bibitem{dempster1977} Dempster, A. P., Laird, N. M., and Rubin, D. B. (1977). Maximum likelihood from incomplete data via the EM algorithm. \emph{Journal of the Royal Statistical Society: Series B}, 39(1), 1--38. \url{https://doi.org/10.1111/j.2517-6161.1977.tb01600.x}.
+\bibitem{hastie2009} Hastie, T., Tibshirani, R., and Friedman, J. (2009). \emph{The Elements of Statistical Learning}, 2nd ed. Springer, New York. \url{https://doi.org/10.1007/978-0-387-84858-7}.
+\bibitem{mala} Roberts, G. O., and Tweedie, R. L. (1996). Exponential convergence of Langevin distributions and their discrete approximations. \emph{Bernoulli}, 2(4), 341--363. \url{https://doi.org/10.2307/3318418}.
+\bibitem{metropolis1953} Metropolis, N., Rosenbluth, A. W., Rosenbluth, M. N., Teller, A. H., and Teller, E. (1953). Equation of state calculations by fast computing machines. \emph{The Journal of Chemical Physics}, 21(6), 1087--1092. \url{https://doi.org/10.1063/1.1699114}.
+\bibitem{hastings1970} Hastings, W. K. (1970). Monte Carlo sampling methods using Markov chains and their applications. \emph{Biometrika}, 57(1), 97--109. \url{https://doi.org/10.1093/biomet/57.1.97}.
+\bibitem{durmus2017} Durmus, A., and Moulines, \'E. (2017). Nonasymptotic convergence analysis for the unadjusted Langevin algorithm. \emph{The Annals of Applied Probability}, 27(3), 1551--1587. \url{https://doi.org/10.1214/16-AAP1238}.
+\bibitem{samaria1994} Samaria, F. S., and Harter, A. C. (1994). Parameterisation of a stochastic model for human face identification. \emph{Proceedings of the Second IEEE Workshop on Applications of Computer Vision}, 138--142. \url{https://doi.org/10.1109/ACV.1994.341300}.
+\bibitem{olivetti} scikit-learn. \emph{Olivetti faces dataset documentation}. \url{https://scikit-learn.org/stable/modules/generated/sklearn.datasets.fetch_olivetti_faces.html}.
+\bibitem{roberts1998} Roberts, G. O., and Rosenthal, J. S. (1998). Optimal scaling of discrete approximations to Langevin diffusions. \emph{Journal of the Royal Statistical Society: Series B}, 60(1), 255--268. \url{https://doi.org/10.1111/1467-9868.00123}.
+\bibitem{bovier2004} Bovier, A., Eckhoff, M., Gayrard, V., and Klein, M. (2004). Metastability in reversible diffusion processes I: Sharp asymptotics for capacities and exit times. \emph{Journal of the European Mathematical Society}, 6(4), 399--424. \url{https://doi.org/10.4171/JEMS/14}.
+\bibitem{tierney1994} Tierney, L. (1994). Markov chains for exploring posterior distributions. \emph{The Annals of Statistics}, 22(4), 1701--1728. \url{https://doi.org/10.1214/aos/1176325750}.
+\bibitem{geyer1992} Geyer, C. J. (1992). Practical Markov chain Monte Carlo. \emph{Statistical Science}, 7(4), 473--483. \url{https://doi.org/10.1214/ss/1177011137}.
+\bibitem{vehtari2021} Vehtari, A., Gelman, A., Simpson, D., Carpenter, B., and B\"urkner, P.-C. (2021). Rank-normalization, folding, and localization: An improved $\widehat{R}$ for assessing convergence of MCMC. \emph{Bayesian Analysis}, 16(2), 667--718. \url{https://doi.org/10.1214/20-BA1221}.
+\end{thebibliography}
+}
+\end{document}

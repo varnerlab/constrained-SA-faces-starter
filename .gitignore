@@ -1,0 +1,5 @@
+# LaTeX intermediate files from latexmk (rebuilt by make)
+build/main.*
+
+# macOS folder metadata
+.DS_Store
